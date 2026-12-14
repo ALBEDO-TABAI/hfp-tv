@@ -91,7 +91,8 @@ export async function uploadImage(input: string | Blob, onProgress?: (uploadedBy
             };
         } catch (error) {
             if (isUserScopeAbandonedError(error)) throw error;
-            // 鉴权失效、越权、体积超限这类失败重传也是同样结果，不能退化成"稍后自动同步"。
+            // 团队工作区和用户导入的原文件必须确认保存，不能用临时预览代替上传成功。
+            if (isHostedMode() || input instanceof File) throw error;
             if (error instanceof ResourceUploadError && error.permanent) throw error;
             remoteUploadError = error instanceof Error ? error.message : "图片直传失败";
         }

@@ -1,7 +1,8 @@
 import { assertUserScope, captureUserScope, isUserScopeAbandonedError, UserScopeAbandonedError, waitForRetryDelay, type CapturedUserScope } from "@/lib/user-scope-guard";
 import { isLocalRuntimeMode } from "@/lib/runtime-mode";
 import { createClientId } from "@/lib/client-id";
-import { http, apiBaseURL, ApiError, type HttpRequestConfig } from "@/services/api/request";
+import { http, apiBaseURL, ApiError, getTransportFailureKind, type HttpRequestConfig } from "@/services/api/request";
+import { isHostedMode } from "@/stores/use-platform-session";
 import { startOperation } from "@/stores/use-operation-progress";
 
 export type RemoteResource = {
@@ -146,6 +147,8 @@ function resourceIdFromTrustedLocalFileUrl(url: string) {
 // 超过该阈值（与后端单请求 multipart 上限 50MB 一致）的本地媒体走分片上传，避免大视频导入失败。
 const CHUNK_UPLOAD_THRESHOLD = 50 << 20;
 const CHUNK_UPLOAD_RETRIES = 2;
+// 文件传输和服务端合并不能沿用普通查询的 4 秒上限。
+const UPLOAD_TIMEOUT_MS = 180_000;
 
 export async function uploadResourceFile(
     file: Blob,
@@ -155,7 +158,7 @@ export async function uploadResourceFile(
 ): Promise<RemoteResource> {
     const expected = meta?.expectedScope ?? captureUserScope();
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
-    const progress = startOperation(name, { owner: expected, totalBytes: file.size, detail: isLocalRuntimeMode() ? "正在保存到本地资源目录" : "正在准备上传" });
+    const progress = startOperation(name, { owner: expected, totalBytes: file.size, detail: isHostedMode() ? "正在上传到工作区" : isLocalRuntimeMode() ? "正在保存到本地资源目录" : "正在准备上传" });
     const report = (loaded: number, total: number) => { progress.progress(loaded, total); onProgress?.(loaded, total); };
     // 分片与 multipart 两条路径的失败都要归一成 ResourceUploadError，
     // 否则调用方只能靠文案猜测该重试还是该报错。
@@ -221,8 +224,8 @@ async function runChunkedUpload(file: Blob, name: string, kind: "image" | "video
         const blob = file.slice(start, end);
         // raw 二进制直传，与后端按裸 body 逐片落盘对齐（勿设手动 Content-Type，让 axios 处理）。
         await http.put<{ index: number }>(`/resources/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`, blob, {
+            ...scopedUploadConfig(expected),
             headers: { "Content-Type": "application/octet-stream" },
-            expectedScope: expected,
             onUploadProgress: onProgress ? ({ loaded }) => onProgress(uploaded + Math.min(loaded, blob.size), file.size) : undefined,
         });
         uploaded += blob.size;
@@ -259,6 +262,8 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
     if (error instanceof ApiError) {
         const status = error.status;
         const permanent = status !== undefined && !error.retryable;
+        const transport = getTransportFailureKind(error);
+        if (transport) return new ResourceUploadError(transport === "timeout" ? "文件上传超时，请检查网络后重试" : "文件上传中断，请检查网络后重试", { permanent, cause: error });
         // 即使误超 50MB multipart 上限（后端 http.MaxBytesError），也给出可读中文而非英文裸错。
         if (status === 400 && /body too large|MaxBytes/i.test(error.message)) {
             return new ResourceUploadError("文件过大，请使用小于 50MB 的文件或稍后重试", { status, permanent: true, cause: error });
@@ -278,7 +283,7 @@ export async function importResourceFromUrl(url: string, kind: "image" | "video"
 
 function scopedUploadConfig(expected: CapturedUserScope, idempotencyKey?: string): HttpRequestConfig {
     const value = idempotencyKey?.trim();
-    return value ? { headers: { "X-Idempotency-Key": value }, expectedScope: expected } : { expectedScope: expected };
+    return { expectedScope: expected, timeout: UPLOAD_TIMEOUT_MS, ...(value ? { headers: { "X-Idempotency-Key": value } } : {}) };
 }
 
 function lookupAccessError(expected: CapturedUserScope, signal?: { aborted?: boolean }) {

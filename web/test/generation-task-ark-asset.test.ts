@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import axios from "axios";
 
-import { prepareBackendGenerationTask } from "../src/services/api/generation-task";
+import { explainGenerationError, formatGenerationDiagnostics } from "../src/lib/generation-error";
+import { prepareBackendGenerationTask, submitBackendGenerationTask } from "../src/services/api/generation-task";
+import { apiClient } from "../src/services/api/request";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 
 function agentPlanImageConfig() {
@@ -45,6 +48,33 @@ function agentPlanVideoConfig() {
 }
 
 describe("generation-task ark asset references", () => {
+    test("一张参考图上传超时就停止提交，明确告知未开始生成并允许手动重试", async () => {
+        const previous = apiClient.defaults.adapter;
+        const requests: string[] = [];
+        try {
+            apiClient.defaults.adapter = async (config) => {
+                requests.push(config.url || "");
+                throw new axios.AxiosError(`timeout of ${config.timeout}ms exceeded`, "ECONNABORTED", config);
+            };
+            const failure = await submitBackendGenerationTask({
+                mode: "image", prompt: "edit", config: agentPlanImageConfig(),
+                referenceImages: [
+                    { id: "saved", name: "a.png", type: "image/png", dataUrl: "", storageKey: "resource:res-1" },
+                    { id: "local", name: "b.png", type: "image/png", dataUrl: "data:image/png;base64,YQ==" },
+                ],
+            }).then(() => { throw new Error("不应创建任务"); }, explainGenerationError);
+            expect(requests).toEqual(["/resources"]);
+            expect(failure.reason).toContain("上传超时");
+            expect(failure.reason).toContain("尚未开始生成");
+            expect(failure.blockAutomaticRetry).toBe(true);
+            const reopened = explainGenerationError({ code: failure.errorCode, message: failure.message });
+            expect(reopened.blockManualRetry).toBe(false);
+            expect(formatGenerationDiagnostics(reopened)).toContain("错误来源：参考素材上传");
+        } finally {
+            apiClient.defaults.adapter = previous;
+        }
+    });
+
     test("agent plan Seedream image mode does not rewrite references to asset://", async () => {
         const input = await prepareBackendGenerationTask({
             mode: "image",

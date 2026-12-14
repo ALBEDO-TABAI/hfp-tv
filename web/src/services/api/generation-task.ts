@@ -2,7 +2,8 @@ import { createClientId } from "@/lib/client-id";
 import { getMediaBlob } from "@/services/file-storage";
 import { resolveReferenceMediaDuration } from "@/lib/reference-media-metadata";
 import { getImageBlob } from "@/services/image-storage";
-import { resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
+import { referenceUploadTransportMessage } from "@/lib/generation-error";
+import { resourceIdFromStorageKey, resourceStorageKey, ResourceUploadError, uploadResourceFile } from "@/services/api/resources";
 import { createGenerationTask, findGenerationTaskByOperation, waitForGenerationTask, type GenerationTask, type CreateTaskInput } from "@/services/api/task-center";
 import { submitGenerationCommand } from "./generation-submission";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
@@ -16,7 +17,7 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { buildBackendToolRequests, type ResponseFunctionTool, type ResponseInputMessage, type ToolChoice, type ToolResponseResult } from "@/services/api/image";
 import { assertAgentExchangeBudget } from "@/lib/canvas/agent-context-budget";
 import { assertVideoCapability } from "@/services/api/video-validation";
-import { ApiError } from "@/services/api/request";
+import { ApiError, getTransportFailureKind } from "@/services/api/request";
 import { assertUserScope, captureUserScope } from "@/lib/user-scope-guard";
 import { isReferenceHTTPSLink, uploadReferenceLinks, type ResolveReferenceLinks, type ReferenceLinkRequest } from "./reference-link-replacement";
 
@@ -409,6 +410,12 @@ function generationMetadata(config: AiConfig, metadata?: Record<string, unknown>
     return { ...metadata, providerOptions: { ...existing, [protocol]: { ...defaults, ...namespace } } };
 }
 
+function referenceUploadError(error: unknown, label: string) {
+    if (!(error instanceof ResourceUploadError)) return error;
+    const transport = getTransportFailureKind(error.cause);
+    return new Error(transport ? referenceUploadTransportMessage(transport) : `${label}上传失败：${error.message}`, { cause: error });
+}
+
 async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAudio) {
     media = await resolveReferenceMediaDuration(media);
     if (resourceIdFromStorageKey(media.storageKey)) return backendMediaReference(media, { storageKey: media.storageKey });
@@ -423,7 +430,7 @@ async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAud
         const resource = await uploadResourceFile(blob, kind, { fileName: media.name, width: "width" in media ? media.width : undefined, height: "height" in media ? media.height : undefined, durationMs: media.durationMs });
         return backendMediaReference(media, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || media.type || blob.type });
     } catch (error) {
-        throw new Error(error instanceof Error ? `参考媒体上传失败：${error.message}` : "参考媒体上传失败");
+        throw referenceUploadError(error, "参考媒体");
     }
 }
 
@@ -438,7 +445,7 @@ async function prepareBackendImageReference(image: ReferenceImage, preferArkAsse
         const resource = await uploadResourceFile(blob, "image", { fileName: image.name });
         return backendImageReference(image, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || image.type || blob.type });
     } catch (error) {
-        throw new Error(error instanceof Error ? `参考图片上传失败：${error.message}` : "参考图片上传失败");
+        throw referenceUploadError(error, "参考图片");
     }
 }
 

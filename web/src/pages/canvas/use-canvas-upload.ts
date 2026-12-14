@@ -243,16 +243,20 @@ export function useCanvasUpload({
                 ...item, width: uploadPlaceholder.width, height: uploadPlaceholder.height,
                 metadata: mediaResultMetadata("upload", { ...item.metadata, fileUpload: "uploading", fileUploadProgress: undefined, status: undefined, size: undefined, errorDetails: undefined }),
             } : item) : [...current, uploadPlaceholder];
-            nodesRef.current = applyPlaceholder(nodesRef.current);
-            setNodes(applyPlaceholder);
-            selectInsertedNode(id, "close");
+            // 新图片只在确认保存后加入画布，避免未上传的占位被连线或自动保存。
+            const newImage = !replaceId && placeholder.type === CanvasNodeType.Image;
+            if (!newImage) {
+                nodesRef.current = applyPlaceholder(nodesRef.current);
+                setNodes(applyPlaceholder);
+                selectInsertedNode(id, "close");
+            }
             let lastPercent: number | undefined;
             const onProgress = (loaded: number, total: number) => {
                 if (!guard.alive()) return;
                 const percent = uploadPercent(loaded, total);
                 if (percent === undefined || percent === lastPercent) return;
                 lastPercent = percent;
-                setNodes((current) => current.map((item) => item.id === id ? { ...item, metadata: { ...item.metadata, fileUploadProgress: percent } } : item));
+                if (!newImage) setNodes((current) => current.map((item) => item.id === id ? { ...item, metadata: { ...item.metadata, fileUploadProgress: percent } } : item));
                 progress.update(percent === 100 ? "文件已传输，正在保存与处理" : `已上传 ${percent}%`, 2);
             };
             const localRuntime = isLocalRuntimeMode();
@@ -271,7 +275,7 @@ export function useCanvasUpload({
             }
             if (!guard.alive()) return null;
             progress.update("更新画布节点", 3);
-            const currentNode = nodesRef.current.find((item) => item.id === id);
+            const currentNode = newImage ? uploadPlaceholder : nodesRef.current.find((item) => item.id === id);
             if (!currentNode) {
                 progress.done("上传完成，画布占位已移除");
                 return null;
@@ -301,9 +305,10 @@ export function useCanvasUpload({
                     } : {}),
                 }),
             };
-            const applyUploadedNode = (current: CanvasNodeData[]) => current.map((item) => item.id === id ? { ...item, type: node.type, width: node.width, height: node.height, position: node.position, metadata: node.metadata } : item);
+            const applyUploadedNode = (current: CanvasNodeData[]) => newImage ? [...current, node] : current.map((item) => item.id === id ? { ...item, type: node.type, width: node.width, height: node.height, position: node.position, metadata: node.metadata } : item);
             nodesRef.current = applyUploadedNode(nodesRef.current);
             setNodes(applyUploadedNode);
+            if (newImage) selectInsertedNode(id, "close");
             if (domainProjectId) progress.update("写入项目资产", 4);
             const persisted = await persistMediaNode(node, guard.expectedScope, guard.signal);
             if (!guard.alive()) return null;
@@ -326,8 +331,8 @@ export function useCanvasUpload({
                 mounted: mountedRef.current,
                 signal: guard.signal,
             })) return null;
-            const details = error instanceof Error ? error.message : "文件上传失败";
-            setNodes((current) => current.map((item) => item.id !== id ? item : original?.metadata?.content ? {
+            const details = `${file.name}：${error instanceof Error ? error.message : "文件上传失败"}`;
+            setNodes((current) => current.map((item) => item.id !== id ? item : original?.metadata?.content || original?.type === CanvasNodeType.Image ? {
                 ...item, width: original.width, height: original.height, metadata: original.metadata,
             } : { ...item, metadata: { ...item.metadata, fileUpload: "error", fileUploadProgress: undefined, errorDetails: details } }));
             progress.fail(details);

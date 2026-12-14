@@ -398,6 +398,7 @@ export function generationInputFingerprint(prompt: string, references: Array<str
 
 export function formatGenerationDiagnostics(explanation: GenerationFailureExplanation, context: GenerationFailureContext = {}) {
     const evidence = context.failureDiagnostics;
+    const source = evidence?.source || (confirmedReferencePreparation(explanation) ? "reference_upload" : "unknown");
     const taskId = sanitizeDebugId(context.taskId) || sanitizeDebugId(explanation.taskId);
     const requestId = sanitizeDebugId(evidence?.requestId) || sanitizeDebugId(explanation.requestId);
     const model = sanitizeProviderCode(evidence?.input?.model || context.model || "");
@@ -409,7 +410,7 @@ export function formatGenerationDiagnostics(explanation: GenerationFailureExplan
         explanation.action ? `下一步：${sanitizeProviderText(explanation.action)}` : "",
         `类别：${explanation.category}`,
         explanation.category === "local_credential" ? `失败阶段：读取本地算力凭据${explanation.summary?.includes("尚未提交生成") ? "（尚未提交生成）" : ""}` : "",
-        `错误来源：${explanation.category === "local_credential" ? "本地算力连接" : explanation.category === "local_disk_full" ? "本地磁盘写入" : explanation.category === "local_storage" ? "本地任务存储" : ({ local_validation: "本地参数校验", local_network: "本地网络", upstream_http: "上游 HTTP 响应", upstream_response: "上游业务响应", local_result: "本地结果处理", local_response: "本地响应大小限制", reference_upload: "参考素材上传", client_result: "画布应用结果", unknown: "未记录" } as Record<string, string>)[evidence?.source || "unknown"] || "未记录"}`,
+        `错误来源：${explanation.category === "local_credential" ? "本地算力连接" : explanation.category === "local_disk_full" ? "本地磁盘写入" : explanation.category === "local_storage" ? "本地任务存储" : ({ local_validation: "本地参数校验", local_network: "本地网络", upstream_http: "上游 HTTP 响应", upstream_response: "上游业务响应", local_result: "本地结果处理", local_response: "本地响应大小限制", reference_upload: "参考素材上传", client_result: "画布应用结果", unknown: "未记录" } as Record<string, string>)[source] || "未记录"}`,
         `错误摘要：${sanitizeProviderText(evidence?.summary || context.errorSummary || explanation.summary || "") || "未记录"}`,
         evidence && ["upstream_http", "upstream_response", "reference_upload"].includes(evidence.source) && sanitizeProviderCode(evidence.providerCode || "") ? `${evidence.source === "reference_upload" ? "存储返回代码" : "上游代码"}：${sanitizeProviderCode(evidence.providerCode || "")}` : "",
         evidence?.httpStatus && Number.isInteger(evidence.httpStatus) && evidence.httpStatus >= 100 && evidence.httpStatus <= 599 ? `HTTP 状态：${evidence.httpStatus}` : "",
@@ -1150,11 +1151,17 @@ const REFERENCE_PREPARATION_COPY: Record<string, CategoryCopy> = {
     image_reference_upload_failed: { reason: "参考图片上传失败，本次尚未开始生成", action: "请稍后重试" },
     reference_media_upload_failed: { reason: "参考素材上传失败，本次尚未开始生成", action: "请检查对象存储配置和公开读取权限后重试" },
     reference_preupload_failed: { reason: "参考素材上传失败，本次尚未开始生成", action: "请检查网络或稍后重试" },
+    reference_preupload_timeout: { reason: "参考素材上传超时，本次尚未开始生成", action: "请检查网络后重试" },
     // Team server: the company reference-image service (keep in sync with the backend copy).
     reference_relay_failed: { reason: "参考图没能通过公司参考图服务上传，本次尚未开始生成", action: "请稍后重试；仍然失败时请把排查编号发给管理员" },
     reference_relay_unauthorized: { reason: "公司参考图服务不接受你的中转站密钥，本次尚未开始生成", action: "请联系管理员核对为你绑定的密钥后重试" },
     reference_asset_failed: { reason: "参考图没能登记为虚拟人像素材，本次尚未开始生成", action: "原因见任务日志“上游原始错误”：审核未通过请换图，人物可拆成正面半身特写和全身正面两张；真人需本人完成认证授权；服务未配置或密钥问题请联系管理员" },
 };
+
+export function referenceUploadTransportMessage(kind: "timeout" | "network") {
+    const copy = REFERENCE_PREPARATION_COPY[kind === "timeout" ? "reference_preupload_timeout" : "reference_preupload_failed"];
+    return joinSentences(copy.reason, copy.action);
+}
 
 function persistedReferencePreparation(raw: string): Classified | undefined {
     const text = raw.trim();
